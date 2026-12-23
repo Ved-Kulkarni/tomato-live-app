@@ -3,8 +3,10 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.user import User
+from app.schemas.offer import AcceptOfferResponse, RiderOfferItem, RiderOffersResponse
 from app.schemas.rider import NearbyRiderResponse, RiderLocationRequest, RiderResponse
 from app.services.auth import get_current_user, require_role
+from app.services.dispatch import accept_offer, get_pending_offers_for_rider
 from app.services.riders import (
     find_nearby_riders,
     get_active_order_count,
@@ -13,6 +15,34 @@ from app.services.riders import (
 )
 
 router = APIRouter(prefix="/api/riders", tags=["riders"])
+
+
+@router.get("/{rider_id}/offers", response_model=RiderOffersResponse)
+def list_rider_offers(
+    rider_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RiderOffersResponse:
+    offers = get_pending_offers_for_rider(db, rider_id, current_user)
+    return RiderOffersResponse(
+        offers=[RiderOfferItem(offer_id=o.id, order_id=o.order_id) for o in offers]
+    )
+
+
+@router.post("/{rider_id}/offers/{offer_id}/accept", response_model=AcceptOfferResponse)
+def accept_rider_offer(
+    rider_id: str,
+    offer_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AcceptOfferResponse:
+    offer = accept_offer(db, rider_id, offer_id, current_user)
+    return AcceptOfferResponse(
+        offer_id=offer.id,
+        order_id=offer.order_id,
+        rider_id=offer.rider_id,
+        status=offer.status,
+    )
 
 
 @router.post("/{rider_id}/location", response_model=RiderResponse)

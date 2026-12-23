@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, Header, Response, status
 from sqlalchemy.orm import Session
 
@@ -7,7 +9,9 @@ from app.schemas.order import CreateOrderRequest, OrderResponse, UpdateOrderStat
 from app.services.auth import get_current_user, require_role
 from app.services.orders import create_order, get_order_for_user, transition_order_status
 from app.utils.errors import AppError
+from app.workers.queue import enqueue_dispatch
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/orders", tags=["orders"])
 
 
@@ -46,4 +50,9 @@ def update_order_status_endpoint(
     db: Session = Depends(get_db),
 ) -> OrderResponse:
     order = transition_order_status(db, order_id, payload.status, current_user)
+    if order.status == "READY":
+        try:
+            enqueue_dispatch(order.id)
+        except Exception:
+            logger.exception("Failed to enqueue dispatch job for order %s", order.id)
     return OrderResponse.model_validate(order)
