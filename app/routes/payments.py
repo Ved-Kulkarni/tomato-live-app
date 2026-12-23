@@ -4,7 +4,9 @@ from fastapi import APIRouter, Depends, Header, Request
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.models.order import Order
 from app.services.payments import process_payment_webhook, verify_webhook_signature
+from app.services.tracking import build_tracking_snapshot, publish_order_event
 from app.utils.errors import AppError
 
 router = APIRouter(prefix="/api/payments", tags=["payments"])
@@ -27,4 +29,9 @@ async def payment_webhook(
     if not isinstance(payload, dict):
         raise AppError(400, "INVALID_JSON", "JSON payload must be an object")
 
-    return process_payment_webhook(db, payload)
+    result = process_payment_webhook(db, payload)
+    if result.get("status") == "processed":
+        order = db.get(Order, result["order_id"])
+        if order is not None:
+            publish_order_event(order.id, build_tracking_snapshot(db, order))
+    return result

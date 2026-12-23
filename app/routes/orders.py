@@ -1,6 +1,7 @@
 import logging
 
-from fastapi import APIRouter, Depends, Header, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Response, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -8,6 +9,11 @@ from app.models.user import User
 from app.schemas.order import CreateOrderRequest, OrderResponse, UpdateOrderStatusRequest
 from app.services.auth import get_current_user, require_role
 from app.services.orders import create_order, get_order_for_user, transition_order_status
+from app.services.tracking import (
+    build_tracking_snapshot,
+    publish_order_event,
+    stream_order_tracking,
+)
 from app.utils.errors import AppError
 from app.workers.queue import enqueue_dispatch
 
@@ -42,6 +48,26 @@ def get_order_endpoint(
     return OrderResponse.model_validate(order)
 
 
+@router.get("/{order_id}/track")
+async def track_order_endpoint(
+    order_id: str,
+    max_events: int | None = Query(default=None, ge=1, le=1000),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    order = get_order_for_user(db, order_id, current_user)
+    snapshot = build_tracking_snapshot(db, order)
+    return StreamingResponse(
+        stream_order_tracking(snapshot, order.id, max_events=max_events),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.post("/{order_id}/status", response_model=OrderResponse)
 def update_order_status_endpoint(
     order_id: str,
@@ -50,6 +76,7 @@ def update_order_status_endpoint(
     db: Session = Depends(get_db),
 ) -> OrderResponse:
     order = transition_order_status(db, order_id, payload.status, current_user)
+    publish_order_event(order.id, build_tracking_snapshot(db, order))
     if order.status == "READY":
         try:
             enqueue_dispatch(order.id)

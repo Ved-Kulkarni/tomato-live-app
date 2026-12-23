@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.models.order import Order
 from app.models.user import User
 from app.schemas.offer import AcceptOfferResponse, RiderOfferItem, RiderOffersResponse
 from app.schemas.rider import NearbyRiderResponse, RiderLocationRequest, RiderResponse
@@ -12,6 +13,11 @@ from app.services.riders import (
     get_active_order_count,
     is_rider_online,
     update_rider_location,
+)
+from app.services.tracking import (
+    build_tracking_snapshot,
+    publish_order_event,
+    publish_rider_location_to_active_orders,
 )
 
 router = APIRouter(prefix="/api/riders", tags=["riders"])
@@ -37,6 +43,9 @@ def accept_rider_offer(
     db: Session = Depends(get_db),
 ) -> AcceptOfferResponse:
     offer = accept_offer(db, rider_id, offer_id, current_user)
+    order = db.get(Order, offer.order_id)
+    if order is not None:
+        publish_order_event(order.id, build_tracking_snapshot(db, order))
     return AcceptOfferResponse(
         offer_id=offer.id,
         order_id=offer.order_id,
@@ -53,6 +62,7 @@ def post_rider_location(
     db: Session = Depends(get_db),
 ) -> RiderResponse:
     rider = update_rider_location(db, rider_id, payload.lat, payload.lng, current_user)
+    publish_rider_location_to_active_orders(db, rider.user_id)
     return RiderResponse(
         id=rider.user_id,
         lat=rider.lat,
