@@ -1,0 +1,49 @@
+from fastapi import APIRouter, Depends, Header, Response, status
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models.user import User
+from app.schemas.order import CreateOrderRequest, OrderResponse, UpdateOrderStatusRequest
+from app.services.auth import get_current_user, require_role
+from app.services.orders import create_order, get_order_for_user, transition_order_status
+from app.utils.errors import AppError
+
+router = APIRouter(prefix="/api/orders", tags=["orders"])
+
+
+@router.post("", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
+def create_order_endpoint(
+    payload: CreateOrderRequest,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    current_user: User = Depends(require_role("customer", "admin")),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    if not idempotency_key:
+        raise AppError(400, "MISSING_IDEMPOTENCY_KEY", "Idempotency-Key header is required")
+
+    order, created = create_order(db, current_user, payload, idempotency_key)
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return OrderResponse.model_validate(order)
+
+
+@router.get("/{order_id}", response_model=OrderResponse)
+def get_order_endpoint(
+    order_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    order = get_order_for_user(db, order_id, current_user)
+    return OrderResponse.model_validate(order)
+
+
+@router.post("/{order_id}/status", response_model=OrderResponse)
+def update_order_status_endpoint(
+    order_id: str,
+    payload: UpdateOrderStatusRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> OrderResponse:
+    order = transition_order_status(db, order_id, payload.status, current_user)
+    return OrderResponse.model_validate(order)
