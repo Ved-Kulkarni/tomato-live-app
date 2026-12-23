@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from app.routes import auth, eval as eval_routes, orders, payments, riders
+from app.routes import auth, eval as eval_routes, orders, payments, riders, support
 from app.utils.errors import register_exception_handlers
 
 app = FastAPI(
@@ -16,6 +16,7 @@ app.include_router(orders.router)
 app.include_router(riders.router)
 app.include_router(payments.router)
 app.include_router(eval_routes.router)
+app.include_router(support.router)
 
 
 @app.get("/health", tags=["system"])
