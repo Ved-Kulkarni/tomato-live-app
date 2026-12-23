@@ -1,0 +1,57 @@
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models.user import User
+from app.schemas.rider import NearbyRiderResponse, RiderLocationRequest, RiderResponse
+from app.services.auth import get_current_user, require_role
+from app.services.riders import (
+    find_nearby_riders,
+    get_active_order_count,
+    is_rider_online,
+    update_rider_location,
+)
+
+router = APIRouter(prefix="/api/riders", tags=["riders"])
+
+
+@router.post("/{rider_id}/location", response_model=RiderResponse)
+def post_rider_location(
+    rider_id: str,
+    payload: RiderLocationRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RiderResponse:
+    rider = update_rider_location(db, rider_id, payload.lat, payload.lng, current_user)
+    return RiderResponse(
+        id=rider.user_id,
+        lat=rider.lat,
+        lng=rider.lng,
+        capacity=rider.capacity,
+        active_orders=get_active_order_count(db, rider.user_id),
+        is_online=is_rider_online(rider),
+        last_seen_at=rider.last_seen_at,
+    )
+
+
+@router.get("/nearby", response_model=list[NearbyRiderResponse])
+def get_nearby_riders(
+    lat: float = Query(ge=-90, le=90),
+    lng: float = Query(ge=-180, le=180),
+    radius_m: float = Query(default=5000.0, gt=0, le=50000),
+    limit: int = Query(default=10, ge=1, le=100),
+    _user: User = Depends(require_role("admin", "restaurant")),
+    db: Session = Depends(get_db),
+) -> list[NearbyRiderResponse]:
+    nearby = find_nearby_riders(db, lat, lng, radius_meters=radius_m, limit=limit)
+    return [
+        NearbyRiderResponse(
+            id=rider.user_id,
+            lat=rider.lat,
+            lng=rider.lng,
+            distance_m=distance_m,
+            capacity=rider.capacity,
+            active_orders=active_orders,
+        )
+        for rider, distance_m, active_orders in nearby
+    ]

@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.models.rider import Rider
 from app.models.user import User
 from app.utils.errors import AppError
 from app.utils.security import create_access_token, decode_access_token, hash_password, verify_password
@@ -25,6 +26,9 @@ def register_user(db: Session, email: str, password: str, role: str) -> tuple[Us
         role=role,
     )
     db.add(user)
+    db.flush()
+    if role == "rider":
+        db.add(Rider(user_id=user.id, capacity=2))
     db.commit()
     db.refresh(user)
 
