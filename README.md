@@ -113,6 +113,24 @@ python -m scripts.simulate --base-url http://127.0.0.1:8000
 
 ---
 
+## Vercel Hosting
+
+Vercel can serve the FastAPI app and the basic frontend from this repository. Before enabling order dispatch, configure remote services:
+
+- `DATABASE_URL`: hosted PostgreSQL with PostGIS, in SQLAlchemy format such as `postgresql+psycopg://...`
+- `REDIS_URL`: hosted Redis URL (`rediss://` is supported)
+- `JWT_SECRET`: a private random value
+- `PAYMENT_WEBHOOK_SECRET`: the webhook signing key
+- `RATE_LIMIT_ENABLED=true`
+- `ENABLE_EVAL_HOOKS=false` for production; turn it on only for a controlled demo that needs the setup/demo-payment buttons
+- `GROQ_API_KEY`: optional, for general AI questions; order status and delay questions use database-backed answers
+
+The API enqueues dispatch work in RQ. Vercel Functions do not run the existing RQ worker as a persistent process, so the worker must run separately (for example as a Vercel Daemon, subject to plan quotas, or on a worker host). Configure that worker with the same `DATABASE_URL` and `REDIS_URL` as the API. Do not deploy the API without a reachable database, Redis, and worker if you expect order dispatch and live tracking to work.
+
+Import the repository into Vercel with the repository root as the project root, add the environment variables in the Vercel dashboard, then deploy. The function timeout and Mumbai region are configured in [`vercel.json`](./vercel.json).
+
+---
+
 ## Required API Endpoints
 
 - `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
