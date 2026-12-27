@@ -7,12 +7,36 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
+from app.models.order import Order
 from app.models.rider import Rider
 from app.models.user import User
 from app.utils.errors import AppError
 from app.utils.security import create_access_token, hash_password
 
 router = APIRouter(prefix="/api/eval", tags=["eval"])
+
+
+@router.post("/orders/{order_id}/demo-payment")
+def complete_demo_payment(order_id: str, db: Session = Depends(get_db)) -> dict:
+    if not settings.enable_eval_hooks:
+        raise AppError(404, "NOT_FOUND", "Eval hooks are disabled")
+
+    order = db.get(Order, order_id)
+    if order is None:
+        raise AppError(404, "ORDER_NOT_FOUND", "Order not found")
+    if order.status == "CANCELLED":
+        raise AppError(409, "ORDER_CANCELLED", "A cancelled order cannot be paid")
+
+    now = datetime.now(UTC)
+    order.payment_status = "SUCCEEDED"
+    order.updated_at = now
+    db.commit()
+    db.refresh(order)
+    return {
+        "id": order.id,
+        "status": order.status,
+        "payment_status": order.payment_status,
+    }
 
 
 class EvalLocation(BaseModel):
@@ -40,13 +64,14 @@ def create_eval_actors(
     riders_out: list[dict] = []
     restaurants_out: list[dict] = []
     customers_out: list[dict] = []
+    ephemeral_password_hash = hash_password(uuid.uuid4().hex)
 
     def make_user(role: str) -> User:
         uid = str(uuid.uuid4())
         user = User(
             id=uid,
             email=f"eval-{role}-{uid[:8]}@example.com",
-            password_hash=hash_password(uid),
+            password_hash=ephemeral_password_hash,
             role=role,
         )
         db.add(user)

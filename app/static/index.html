@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tomato Live</title>
+  <style>
+    :root {
+      --red: #e23744;
+      --red-dark: #c32735;
+      --ink: #202124;
+      --muted: #6b7280;
+      --line: #e5e7eb;
+      --surface: #ffffff;
+      --background: #f6f7f9;
+      --green: #188038;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--background);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    header {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 750; }
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+      border-radius: 8px;
+      background: var(--red);
+      color: white;
+    }
+    .health { color: var(--muted); font-size: 13px; }
+    main {
+      max-width: 1100px;
+      margin: 24px auto;
+      padding: 0 16px 40px;
+    }
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 18px;
+    }
+    .panel h2 { margin: 0 0 12px; font-size: 17px; }
+    .panel p { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+    label { display: block; margin: 10px 0 5px; font-size: 12px; font-weight: 650; }
+    input, select {
+      width: 100%;
+      height: 38px;
+      padding: 0 10px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      background: white;
+      font: inherit;
+    }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    button {
+      height: 38px;
+      padding: 0 12px;
+      border: 0;
+      border-radius: 7px;
+      background: var(--red);
+      color: white;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover { background: var(--red-dark); }
+    button.secondary {
+      background: #eef0f3;
+      color: var(--ink);
+    }
+    button.secondary:hover { background: #e3e5e8; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .status {
+      display: inline-block;
+      margin-top: 10px;
+      padding: 5px 8px;
+      border-radius: 999px;
+      background: #fff2d8;
+      color: #8a4b08;
+      font-size: 12px;
+      font-weight: 750;
+    }
+    .status.ok { background: #def5e4; color: var(--green); }
+    .notice {
+      min-height: 42px;
+      margin-top: 12px;
+      padding: 10px;
+      border-radius: 7px;
+      background: #f8f9fa;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+      word-break: break-word;
+    }
+    .chat-log {
+      max-height: 220px;
+      min-height: 48px;
+      overflow-y: auto;
+      margin-top: 12px;
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      background: #fbfbfc;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .chat-log p { margin: 0 0 10px; white-space: pre-wrap; }
+    .chat-log p:last-child { margin-bottom: 0; }
+    .chat-controls { display: flex; gap: 8px; margin-top: 10px; }
+    .chat-controls input { flex: 1; min-width: 0; }
+    .order-wide {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: 180px 1fr;
+      gap: 16px;
+    }
+    .order-map {
+      min-height: 230px;
+      border-radius: 8px;
+      background:
+        linear-gradient(25deg, transparent 48%, #dfe3e8 49%, #dfe3e8 51%, transparent 52%),
+        linear-gradient(145deg, transparent 48%, #dfe3e8 49%, #dfe3e8 51%, transparent 52%),
+        #f4f5f7;
+      background-size: 90px 90px;
+      position: relative;
+      overflow: hidden;
+    }
+    .pin {
+      position: absolute;
+      width: 14px;
+      height: 14px;
+      border: 3px solid white;
+      border-radius: 50%;
+      box-shadow: 0 2px 6px #0003;
+    }
+    .restaurant-pin { left: 28%; top: 28%; background: var(--red); }
+    .rider-pin { left: 58%; top: 55%; background: #2468d8; transition: left .3s, top .3s; }
+    .rider-pin.near-restaurant { left: calc(28% + 14px); top: 28%; }
+    .rider-pin.near-dropoff { left: calc(82% - 28px); top: calc(82% - 14px); }
+    .dropoff-pin { right: 18%; bottom: 18%; background: var(--green); }
+    @media (max-width: 850px) {
+      .steps { grid-template-columns: 1fr; }
+      .order-wide { grid-column: auto; grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="brand-mark">T</span> Tomato Live</div>
+    <div id="health" class="health">Checking API...</div>
+  </header>
+
+  <main>
+    <div class="steps">
+      <section class="panel">
+        <h2>1. Setup</h2>
+        <p>Create one demo customer, restaurant, and rider.</p>
+        <button onclick="setup()">Create Demo Users</button>
+        <div id="setupStatus" class="notice">No demo users yet.</div>
+      </section>
+
+      <section class="panel">
+        <h2>2. Place Order</h2>
+        <label for="item">Item</label>
+        <select id="item">
+          <option value="Margherita Pizza">Margherita Pizza</option>
+          <option value="Veg Burger">Veg Burger</option>
+          <option value="Masala Dosa">Masala Dosa</option>
+        </select>
+        <label for="total">Total (₹)</label>
+        <input id="total" type="number" min="1" value="299">
+        <div class="actions">
+          <button onclick="placeOrder()">Place Order</button>
+          <button class="secondary" onclick="refreshOrder()">Refresh</button>
+          <button class="secondary" onclick="payOrder()">Demo Pay</button>
+        </div>
+        <div id="orderStatus" class="status">No order</div>
+        <div id="orderNotice" class="notice">Place an order to begin.</div>
+      </section>
+
+      <section class="panel">
+        <h2>3. Restaurant</h2>
+        <p>After payment succeeds, accept the order and mark it ready.</p>
+        <div class="actions">
+          <button onclick="restaurantStatus('ACCEPTED')">Accept Order</button>
+          <button class="secondary" onclick="restaurantStatus('READY')">Mark Ready</button>
+        </div>
+        <div id="restaurantNotice" class="notice">Waiting for an order.</div>
+      </section>
+
+      <section class="panel">
+        <h2>4. Rider</h2>
+        <p>Check the dispatch offer, accept it, and send a GPS update.</p>
+        <div class="actions">
+          <button onclick="loadOffers()">Check Offers</button>
+          <button class="secondary" onclick="acceptOffer()">Accept Offer</button>
+          <button class="secondary" onclick="pingRider()">Update Rider Location</button>
+        </div>
+        <div id="riderStatus" class="status">Rider idle</div>
+        <div id="riderNotice" class="notice">Waiting for setup.</div>
+      </section>
+
+      <section class="panel">
+        <h2>5. Delivery</h2>
+        <p>After accepting the offer, update the delivery as it progresses.</p>
+        <div class="actions">
+          <button onclick="riderStatus('PICKED_UP')">Picked Up</button>
+          <button class="secondary" onclick="riderStatus('DELIVERED')">Delivered</button>
+        </div>
+        <div id="deliveryNotice" class="notice">No assigned rider yet.</div>
+      </section>
+
+      <section class="panel">
+        <h2>Order Tracking</h2>
+        <p>Live rider coordinates, order status, and estimated arrival time.</p>
+        <div id="trackingStatus" class="status">No active tracking</div>
+        <div class="actions">
+          <button onclick="startTracking()">Start Live Tracking</button>
+          <button class="secondary" onclick="stopTracking()">Stop Tracking</button>
+          <button class="secondary" onclick="refreshOrder()">Refresh Status</button>
+        </div>
+        <div id="eta" class="notice">ETA appears after a rider is assigned and shares a location.</div>
+      </section>
+
+      <section class="panel">
+        <h2>Tomato Support</h2>
+        <p>Ask where your order is or why it may be delayed.</p>
+        <div id="supportChat" class="chat-log" role="log" aria-live="polite">
+          <p>Tomato Support: Ask a question about your current order.</p>
+        </div>
+        <form class="chat-controls" onsubmit="event.preventDefault(); askSupport();">
+          <input
+            id="supportQuestion"
+            type="text"
+            maxlength="500"
+            placeholder="Where is my order?"
+            aria-label="Ask Tomato Support"
+            required
+          >
+          <button type="submit">Ask</button>
+        </form>
+      </section>
+
+      <section class="panel order-wide">
+        <div class="order-map">
+          <span class="pin restaurant-pin" title="Restaurant" aria-label="Restaurant"></span>
+          <span id="riderPin" class="pin rider-pin" title="Rider" aria-label="Rider"></span>
+          <span class="pin dropoff-pin" title="Drop-off" aria-label="Drop-off"></span>
+        </div>
+        <div>
+          <h2>Current Order</h2>
+          <div id="trackingNotice" class="notice">No order information yet.</div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const state = {
+      customer: null,
+      restaurant: null,
+      rider: null,
+      order: null,
+      offerId: null,
+      streamController: null,
+      lastTracking: null,
+      locationStep: 0
+    };
+
+    async function api(path, options = {}) {
+      const response = await fetch(path, options);
+      const text = await response.text();
+      let body = text;
+      try { body = JSON.parse(text); } catch (_) {}
+      if (!response.ok) {
+        throw new Error(
+          body.error?.message ||
+          body.detail?.message ||
+          body.detail ||
+          body.message ||
+          `Request failed (${response.status})`
+        );
+      }
+      return body;
+    }
+
+    function addSupportMessage(sender, text) {
+      const log = document.getElementById("supportChat");
+      const message = document.createElement("p");
+      message.textContent = `${sender}: ${text}`;
+      log.appendChild(message);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    function notice(id, value) {
+      document.getElementById(id).textContent =
+        typeof value === "string" ? value : JSON.stringify(value, null, 2);
+    }
+
+    function setStatus(id, text, success = false) {
+      const element = document.getElementById(id);
+      element.textContent = text;
+      element.className = `status${success ? " ok" : ""}`;
+    }
+
+    function updateRiderMap(lat, lng, status) {
+      const pin = document.getElementById("riderPin");
+      pin.classList.toggle("near-restaurant", status === "PICKED_UP");
+      pin.classList.toggle("near-dropoff", status === "DELIVERED");
+      if (status === "PICKED_UP" || status === "DELIVERED") {
+        pin.style.left = "";
+        pin.style.top = "";
+        return;
+      }
+
+      const bounds = { minLat: 12.968, maxLat: 12.985, minLng: 77.59, maxLng: 77.60 };
+      const x = Math.max(8, Math.min(92, ((lng - bounds.minLng) / (bounds.maxLng - bounds.minLng)) * 100));
+      const y = Math.max(8, Math.min(92, 100 - ((lat - bounds.minLat) / (bounds.maxLat - bounds.minLat)) * 100));
+      pin.style.left = `${x}%`;
+      pin.style.top = `${y}%`;
+    }
+
+    function applyTracking(snapshot) {
+      state.lastTracking = snapshot;
+      setStatus("trackingStatus", snapshot.status, snapshot.status === "DELIVERED");
+      if (state.order && snapshot.order_id === state.order.id) {
+        state.order.status = snapshot.status;
+        if (snapshot.rider_id) state.order.rider_id = snapshot.rider_id;
+        setStatus("orderStatus", snapshot.status, snapshot.status === "DELIVERED");
+      }
+
+      const location = snapshot.rider_location;
+      if (location) {
+        updateRiderMap(location.lat, location.lng, snapshot.status);
+        const eta = snapshot.eta_seconds;
+        notice("eta", `Rider location: ${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}\nETA: ${
+          Number.isFinite(eta) ? `${Math.ceil(eta / 60)} min (estimated)` : "Unavailable"
+        }`);
+      } else {
+        if (snapshot.status === "PICKED_UP" || snapshot.status === "DELIVERED") {
+          updateRiderMap(null, null, snapshot.status);
+        }
+        notice("eta", snapshot.eta_seconds === 0 ? "Delivery complete. ETA: 0 min" : "Rider location not available yet.");
+      }
+      notice("trackingNotice", `Status: ${snapshot.status}\nRider: ${snapshot.rider_id || "Not assigned"}\nETA: ${
+        snapshot.eta_seconds == null ? "Unavailable" : `${Math.ceil(snapshot.eta_seconds / 60)} min (estimated)`
+      }`);
+    }
+
+    async function setup() {
+      try {
+        const result = await api("/api/eval/actors", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            riders: 1,
+            restaurants: 1,
+            customers: 1,
+            near: { lat: 12.9716, lng: 77.5946 },
+            rider_capacity: 2
+          })
+        });
+        state.customer = result.customers[0];
+        state.restaurant = result.restaurants[0];
+        state.rider = result.riders[0];
+        notice("setupStatus", "Demo users ready.");
+        setStatus("riderStatus", "Rider available");
+      } catch (error) {
+        notice("setupStatus", error.message);
+      }
+    }
+
+    async function placeOrder() {
+      if (!state.customer || !state.restaurant) {
+        notice("orderNotice", "Create demo users first.");
+        return;
+      }
+      try {
+        const item = document.getElementById("item").value;
+        const total = Number(document.getElementById("total").value);
+        const order = await api("/api/orders", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${state.customer.token}`,
+            "Idempotency-Key": `basic-ui-${Date.now()}`
+          },
+          body: JSON.stringify({
+            restaurant_id: state.restaurant.id,
+            total,
+            items: [{ name: item, qty: 1, price: total }],
+            restaurant_lat: 12.9716,
+            restaurant_lng: 77.5946,
+            dropoff_lat: 12.9816,
+            dropoff_lng: 77.5946
+          })
+        });
+        state.order = order;
+        setStatus("orderStatus", order.status);
+        setStatus("trackingStatus", order.status);
+        notice("orderNotice", `${item} — ₹${total}\nOrder ID: ${order.id}`);
+        notice("trackingNotice", `Order ${order.id}\nStatus: ${order.status}\nPayment: ${order.payment_status}`);
+        setStatus("restaurantNotice", "Waiting for payment, then accept the order.");
+      } catch (error) {
+        notice("orderNotice", error.message);
+      }
+    }
+
+    async function payOrder() {
+      if (!state.order) return notice("orderNotice", "Place an order first.");
+      try {
+        await api(`/api/eval/orders/${state.order.id}/demo-payment`, { method: "POST" });
+        await refreshOrder();
+        notice("orderNotice", "Demo payment succeeded.");
+      } catch (error) {
+        notice("orderNotice", error.message);
+      }
+    }
+
+    async function refreshOrder() {
+      if (!state.order) return;
+      try {
+        const role = state.customer;
+        const order = await api(`/api/orders/${state.order.id}`, {
+          headers: { "Authorization": `Bearer ${role.token}` }
+        });
+        state.order = order;
+        setStatus("orderStatus", order.status, order.status === "DELIVERED");
+        setStatus("trackingStatus", order.status, order.status === "DELIVERED");
+        notice("trackingNotice", `Order ${order.id}\nStatus: ${order.status}\nPayment: ${order.payment_status}\nRider: ${order.rider_id || "Not assigned"}`);
+      } catch (error) {
+        notice("trackingNotice", error.message);
+      }
+    }
+
+    async function askSupport() {
+      const input = document.getElementById("supportQuestion");
+      const question = input.value.trim();
+      if (!state.customer || !state.order) {
+        addSupportMessage("Tomato Support", "Create demo users and place an order first.");
+        return;
+      }
+      if (!question) return;
+
+      const submit = input.form.querySelector("button[type='submit']");
+      submit.disabled = true;
+      addSupportMessage("You", question);
+      input.value = "";
+      try {
+        const result = await api("/api/support/ask", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${state.customer.token}`
+          },
+          body: JSON.stringify({ order_id: state.order.id, question })
+        });
+        addSupportMessage("Tomato Support", result.answer);
+      } catch (error) {
+        addSupportMessage("Tomato Support", error.message);
+      } finally {
+        submit.disabled = false;
+        input.focus();
+      }
+    }
+
+    async function restaurantStatus(status) {
+      if (!state.order) return notice("restaurantNotice", "Place an order first.");
+      try {
+        const order = await api(`/api/orders/${state.order.id}/status`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${state.restaurant.token}`
+          },
+          body: JSON.stringify({ status })
+        });
+        state.order = order;
+        notice("restaurantNotice", `Order is now ${order.status}.`);
+        if (status === "READY") await refreshOrder();
+      } catch (error) {
+        notice("restaurantNotice", error.message);
+      }
+    }
+
+    async function loadOffers() {
+      if (!state.rider) return notice("riderNotice", "Create demo users first.");
+      try {
+        const result = await api(`/api/riders/${state.rider.id}/offers`, {
+          headers: { "Authorization": `Bearer ${state.rider.token}` }
+        });
+        state.offerId = result.offers[0]?.offer_id || null;
+        notice("riderNotice", state.offerId ? `Offer available: ${state.offerId}` : "No offers available yet.");
+      } catch (error) {
+        notice("riderNotice", error.message);
+      }
+    }
+
+    async function acceptOffer() {
+      if (!state.rider || !state.offerId) return notice("riderNotice", "Check offers first.");
+      try {
+        const result = await api(`/api/riders/${state.rider.id}/offers/${state.offerId}/accept`, {
+          method: "POST",
+          headers: { "Authorization": `Bearer ${state.rider.token}` }
+        });
+        setStatus("riderStatus", "Delivery accepted", true);
+        notice("riderNotice", `Accepted order ${result.order_id}.`);
+        await refreshOrder();
+        await startTracking();
+      } catch (error) {
+        notice("riderNotice", error.message);
+      }
+    }
+
+    async function pingRider() {
+      if (!state.rider) return notice("riderNotice", "Create demo users first.");
+      try {
+        state.locationStep = (state.locationStep + 1) % 4;
+        const rider = await api(`/api/riders/${state.rider.id}/location`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${state.rider.token}`
+          },
+          body: JSON.stringify({
+            lat: 12.9716 + state.locationStep * 0.0025,
+            lng: 77.5946
+          })
+        });
+        notice("riderNotice", `Location updated: ${rider.lat.toFixed(5)}, ${rider.lng.toFixed(5)}`);
+        updateRiderMap(rider.lat, rider.lng, state.order?.status);
+      } catch (error) {
+        notice("riderNotice", error.message);
+      }
+    }
+
+    async function startTracking() {
+      if (!state.order || !state.customer) {
+        notice("trackingNotice", "Place an order first.");
+        return;
+      }
+      stopTracking();
+      const controller = new AbortController();
+      state.streamController = controller;
+      setStatus("trackingStatus", "Connecting to live updates...");
+      try {
+        const response = await fetch(`/api/orders/${state.order.id}/track`, {
+          headers: { "Authorization": `Bearer ${state.customer.token}` },
+          signal: controller.signal
+        });
+        if (!response.ok) {
+          throw new Error(`Tracking failed (${response.status}): ${await response.text()}`);
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary;
+          while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+            const frame = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const line = frame.split(/\r?\n/).find((entry) => entry.startsWith("data: "));
+            if (line) applyTracking(JSON.parse(line.slice(6)));
+          }
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setStatus("trackingStatus", "Tracking unavailable");
+          notice("trackingNotice", error.message);
+        }
+      } finally {
+        if (state.streamController === controller) state.streamController = null;
+      }
+    }
+
+    function stopTracking() {
+      if (state.streamController) {
+        state.streamController.abort();
+        state.streamController = null;
+      }
+    }
+
+    async function riderStatus(status) {
+      if (!state.order) return notice("deliveryNotice", "Place an order first.");
+      try {
+        const order = await api(`/api/orders/${state.order.id}/status`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${state.rider.token}`
+          },
+          body: JSON.stringify({ status })
+        });
+        state.order = order;
+        if (order.status === "PICKED_UP" || order.status === "DELIVERED") {
+          updateRiderMap(null, null, order.status);
+        }
+        notice("deliveryNotice", `Delivery status: ${order.status}`);
+        await refreshOrder();
+      } catch (error) {
+        notice("deliveryNotice", error.message);
+      }
+    }
+
+    async function checkHealth() {
+      try {
+        await api("/health");
+        document.getElementById("health").textContent = "API online";
+      } catch (_) {
+        document.getElementById("health").textContent = "API offline";
+      }
+    }
+
+    checkHealth();
+  </script>
+</body>
+</html>

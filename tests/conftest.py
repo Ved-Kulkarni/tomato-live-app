@@ -8,6 +8,7 @@ from sqlalchemy.pool import StaticPool
 
 os.environ.setdefault("JWT_SECRET", "test-secret-for-pytest-only-32bytes-min")
 
+from app.config import settings  # noqa: E402
 from app.database import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -32,7 +33,9 @@ def db_session():
 
 
 @pytest.fixture()
-def client(db_session):
+def client(db_session, monkeypatch):
+    monkeypatch.setattr(settings, "rate_limit_enabled", False)
+
     def override_get_db():
         yield db_session
 

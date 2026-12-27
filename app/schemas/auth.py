@@ -3,12 +3,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 UserRole = Literal["customer", "restaurant", "rider", "admin"]
+SelfServiceRole = Literal["customer", "restaurant", "rider"]
 
 
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=6, max_length=72)
-    role: UserRole
+    role: SelfServiceRole
 
 
 class LoginRequest(BaseModel):

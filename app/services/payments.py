@@ -82,9 +82,6 @@ def process_payment_webhook(db: Session, payload: dict) -> dict:
     now = datetime.now(UTC)
     if event_type == "payment.succeeded":
         order.payment_status = "SUCCEEDED"
-        if order.status == "PLACED":
-            order.status = "ACCEPTED"
-            order.accepted_at = now
         order.updated_at = now
     elif event_type == "payment.failed":
         if order.payment_status != "SUCCEEDED":

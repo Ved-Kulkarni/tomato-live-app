@@ -139,6 +139,9 @@ def transition_order_status(
 
     _check_status_permission(order, user, new_status)
 
+    if new_status == order.status == "READY":
+        return order
+
     if new_status not in ALLOWED_TRANSITIONS[order.status]:
         raise AppError(
             409,

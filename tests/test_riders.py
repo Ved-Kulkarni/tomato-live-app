@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 from app.models.order import Order
 from app.models.rider import Rider
+from app.services.auth import register_user
 
 
 def _register(client, email: str, role: str) -> dict:
@@ -45,7 +46,16 @@ def test_rider_location_update_and_auth(client):
 
 
 def test_nearby_riders_filters_offline_far_and_full(client, db_session):
-    admin = _register(client, "admin@example.com", "admin")
+    admin_user, admin_token = register_user(
+        db_session,
+        "admin@example.com",
+        "password123",
+        "admin",
+    )
+    admin = {
+        "user": {"id": admin_user.id},
+        "access_token": admin_token,
+    }
     rest = _register(client, "rest@example.com", "restaurant")
     cust = _register(client, "cust@example.com", "customer")
 

@@ -34,9 +34,9 @@ def _setup_order(client, total: float = 350.0) -> tuple[dict, dict, str]:
     return c, r, order["id"]
 
 
-def test_valid_payment_webhook_accepts_order_and_replays_idempotently(client, db_session, monkeypatch):
+def test_valid_payment_webhook_marks_paid_and_replays_idempotently(client, db_session, monkeypatch):
     monkeypatch.setattr(settings, "payment_webhook_secret", TEST_SECRET)
-    _, _, order_id = _setup_order(client, total=350.0)
+    _, restaurant, order_id = _setup_order(client, total=350.0)
 
     payload = {
         "id": "evt_001",
@@ -53,11 +53,19 @@ def test_valid_payment_webhook_accepts_order_and_replays_idempotently(client, db
     )
     assert res.status_code == 200
     assert res.json()["status"] == "processed"
-    assert res.json()["order_status"] == "ACCEPTED"
+    assert res.json()["order_status"] == "PLACED"
 
     order = db_session.get(Order, order_id)
     assert order.payment_status == "SUCCEEDED"
-    assert order.status == "ACCEPTED"
+    assert order.status == "PLACED"
+
+    accepted = client.post(
+        f"/api/orders/{order_id}/status",
+        json={"status": "ACCEPTED"},
+        headers={"Authorization": f"Bearer {restaurant['access_token']}"},
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["status"] == "ACCEPTED"
 
     # Replaying same event ID returns 200 duplicate without adding another PaymentEvent
     replay = client.post(
@@ -154,3 +162,27 @@ def test_eval_actors_gated_by_flag_and_exact_contract(client, monkeypatch):
     assert data["riders"][0]["capacity"] == 3
     assert {"id", "token"}.issubset(data["restaurants"][0].keys())
     assert {"id", "token"}.issubset(data["customers"][0].keys())
+
+
+def test_demo_payment_is_feature_flagged_and_persists_order_state(client, monkeypatch):
+    from app.config import settings
+
+    customer, _, order_id = _setup_order(client, total=299.0)
+
+    monkeypatch.setattr(settings, "enable_eval_hooks", False)
+    disabled = client.post(f"/api/eval/orders/{order_id}/demo-payment")
+    assert disabled.status_code == 404
+
+    monkeypatch.setattr(settings, "enable_eval_hooks", True)
+    paid = client.post(f"/api/eval/orders/{order_id}/demo-payment")
+    assert paid.status_code == 200
+    assert paid.json()["payment_status"] == "SUCCEEDED"
+    assert paid.json()["status"] == "PLACED"
+
+    persisted = client.get(
+        f"/api/orders/{order_id}",
+        headers={"Authorization": f"Bearer {customer['access_token']}"},
+    )
+    assert persisted.status_code == 200
+    assert persisted.json()["payment_status"] == "SUCCEEDED"
+    assert persisted.json()["status"] == "PLACED"

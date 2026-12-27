@@ -131,7 +131,11 @@ def get_order_delay_information(db: Session, order_id: str, user: User) -> dict:
     reason = "ON_TIME"
 
     if order.status == "PLACED" and stage_minutes > 5:
-        reason = "PAYMENT_PENDING"
+        reason = (
+            "PAYMENT_PENDING"
+            if order.payment_status != "SUCCEEDED"
+            else "RESTAURANT_ACCEPTANCE_DELAY"
+        )
     elif order.status == "ACCEPTED" and stage_minutes > 20:
         reason = "RESTAURANT_PREP_DELAY"
     elif order.status == "READY" and order.rider_id is None and stage_minutes > 5:
@@ -223,20 +227,96 @@ def _call_llm(messages: list[dict]) -> tuple[dict, str]:
     return _call_ollama(messages), settings.ollama_model
 
 
+def _grounded_support_answer(
+    question: str,
+    order_details: dict,
+    rider_location: dict,
+    delay_info: dict,
+) -> str | None:
+    lowered = question.casefold()
+    asks_where = any(word in lowered for word in ("where", "location", "track", "status"))
+    asks_why = any(word in lowered for word in ("why", "late", "delay"))
+    if not asks_where and not asks_why:
+        return None
+
+    status = order_details["status"]
+    parts: list[str] = []
+    if asks_where:
+        if not rider_location["available"]:
+            parts.append(
+                f"Your order is {status}. {rider_location['reason']}."
+            )
+        else:
+            lat = rider_location["lat"]
+            lng = rider_location["lng"]
+            online_state = "online" if rider_location["is_online"] else "offline"
+            eta_seconds = rider_location["eta_seconds"]
+            eta = (
+                f"Estimated ETA: {max(0, (eta_seconds + 59) // 60)} min."
+                if eta_seconds is not None
+                else "ETA is unavailable."
+            )
+            parts.append(
+                f"Your order is {status}. The rider is {online_state} at "
+                f"{lat:.5f}, {lng:.5f}. {eta}"
+            )
+
+    if asks_why:
+        reason = delay_info["delay_reason"]
+        explanations = {
+            "PAYMENT_PENDING": "Payment has not completed yet",
+            "RESTAURANT_ACCEPTANCE_DELAY": "The restaurant has not accepted the paid order yet",
+            "RESTAURANT_PREP_DELAY": "Restaurant preparation is taking longer than expected",
+            "NO_RIDER_AVAILABLE": "The order is ready, but no rider is currently available",
+            "RIDER_PICKUP_DELAY": "The assigned rider has not picked up the order yet",
+            "DELIVERY_TRANSIT_DELAY": "The delivery is taking longer than expected in transit",
+            "CANCELLED": "The order was cancelled",
+            "ON_TIME": "The order is not currently classified as delayed",
+        }
+        explanation = explanations.get(reason, "The delay reason is unavailable")
+        parts.append(f"{explanation}. Current order status: {status}.")
+
+    return " ".join(parts)
+
+
 def ask_support(db: Session, order_id: str, question: str, user: User) -> dict:
     # Verify access upfront before calling the LLM (also rejects unknown/unauthorized orders fast).
     order: Order = get_order_for_user(db, order_id, user)
+    order_details = get_order_details(db, order.id, user)
+    rider_location = get_rider_location(db, order.id, user)
     delay_info = get_order_delay_information(db, order.id, user)
+    grounded_tools = [
+        "get_order_details",
+        "get_rider_location",
+        "get_order_delay_information",
+    ]
+    grounded_answer = _grounded_support_answer(
+        question, order_details, rider_location, delay_info
+    )
+    if grounded_answer is not None:
+        return {
+            "order_id": order.id,
+            "answer": grounded_answer,
+            "delay_reason": delay_info["delay_reason"],
+            "tools_used": grounded_tools,
+            "model": "database-tools",
+        }
 
     messages: list[dict] = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "system",
+            "content": (
+                f"{SYSTEM_PROMPT}\nVerified tool results: "
+                f"{json.dumps({'order_details': order_details, 'rider_location': rider_location, 'delay': delay_info})}"
+            ),
+        },
         {
             "role": "user",
             "content": f"Order ID: {order.id}\nQuestion: {question}",
         },
     ]
 
-    tools_used: list[str] = []
+    tools_used: list[str] = grounded_tools.copy()
     answer = ""
     model_used = settings.groq_model if settings.groq_api_key else settings.ollama_model
 

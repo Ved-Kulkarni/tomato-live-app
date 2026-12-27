@@ -21,13 +21,16 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagram, data model, and tra
 | Requirement | Status | Notes |
 |---|---|---|
 | **M1** Auth, roles, validation, consistent errors | Done & tested | `customer`, `restaurant`, `rider`, `admin` |
-| **M2** Order state machine + `Idempotency-Key` | Done & tested | `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` + cancellation rules |
-| **M3** Rider locations, 60s offline, PostGIS query | Done & tested | In-place updates; real PostGIS `ST_DWithin`/`ST_Distance` on Postgres |
-| **M4** Async dispatch (Redis/RQ, 30s timeout, locking) | Done & tested | `Order → Offer → Rider` row locks + partial unique index |
+| **M2** Order state machine + `Idempotency-Key` | Done & tested | `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED`; restaurant acceptance requires successful payment |
+| **M3** Rider locations, 60s offline, PostGIS query | Implemented; SQLite-tested | In-place updates; PostGIS `ST_DWithin`/`ST_Distance` is enabled on PostgreSQL but was not verified locally |
+| **M4** Async dispatch (Redis/RQ, 30s timeout, locking) | Implemented; flow-tested | Capacity-reserved nearest-rider offers and timeout retries; PostgreSQL row-lock race test skipped on SQLite |
 | **M5** Live tracking (SSE + estimated ETA) | Done & tested | Redis Pub/Sub + `estimated_straight_line_25kmh` |
-| **M6** Signed payment webhook (HMAC, replay, idempotent) | Done & tested | Raw body bytes, ±300s timestamp window, `payment_events` PK |
-| **M7** AI support (`POST /api/support/ask`) | Done & tested | Local Ollama + 3 DB tools + delay reason classification; `503` if Ollama down |
-| **G2** Load simulator (`scripts/simulate.py`) | Ready | 100 riders / 200 orders; run once local Postgres + Redis are up |
+| **M6** Signed payment webhook (HMAC, replay, idempotent) | Done & tested | Raw body bytes, ±300s timestamp window; payment succeeds before restaurant acceptance |
+| **M7** AI support (`POST /api/support/ask`) | Done & tested | Grounded where/why answers and delay classifications use database tools directly; other questions use local Ollama |
+| **G1** Dispatch race integration test | Added; PostgreSQL-only test skipped locally | Parallel rider-acceptance race test requires PostgreSQL row locks |
+| **G2** Load simulator (`scripts/simulate.py`) | Verified locally | 100 riders / 300 delivered orders in 14.02 seconds on SQLite; 3 location cycles, 0 duplicate assignments. PostgreSQL/PostGIS load remains unverified. |
+| **Bonus** Route batching + surge-aware dispatch | Implemented & tested | During high ready-order demand, compatible nearby dropoffs may be offered to the same rider, subject to capacity |
+| **Bonus** Rate limiting | Implemented & tested | Redis fixed-window limits by IP and verified user on auth, order, rider, payment-webhook, and support write endpoints; enabled by default |
 | Eval hooks (`eval/actors`, `riders/:id/offers`, webhook) | Done & tested | Controlled by `ENABLE_EVAL_HOOKS` & `PAYMENT_WEBHOOK_SECRET` |
 
 ---
@@ -46,7 +49,9 @@ source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 ```
-Edit `.env` with your local `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, and `PAYMENT_WEBHOOK_SECRET`.
+Edit `.env` with your local `DATABASE_URL`, `REDIS_URL`, and a long random `JWT_SECRET`.
+For a local demo, set `ENABLE_EVAL_HOOKS=true`. The webhook test secret in `.env.example`
+is `whsec_aiopen_r2_test`; use a private random secret instead for a real deployment.
 
 ### 3. Initialize database (+ optional demo users)
 ```bash
@@ -65,7 +70,21 @@ python -m app.workers.dispatch_worker
 ollama pull qwen2.5:1.5b
 ollama serve
 ```
-Open Swagger docs at: `http://localhost:8000/docs`
+Open the basic UI at `http://localhost:8000` or Swagger at `http://localhost:8000/docs`.
+
+### Browser walkthrough
+
+1. **1. Setup → Create Demo Users**.
+2. **2. Place Order**: choose an item, set the total, then click **Place Order**.
+3. Click **Demo Pay** and wait for payment to show `SUCCEEDED`.
+4. **3. Restaurant**: click **Accept Order**, then **Mark Ready**.
+5. **4. Rider**: click **Check Offers**, **Accept Offer**, then **Update Rider Location**.
+6. **Order Tracking**: click **Start Live Tracking** to see rider coordinates and estimated ETA update. The blue rider marker appears beside the restaurant at **Picked Up** and beside the customer at **Delivered**.
+7. **5. Delivery**: click **Picked Up**, then **Delivered**. The status should finish at `DELIVERED`.
+**Optional — Tomato Support**: while an order is active, ask **Where is my order?** or **Why is it late?** in the support panel.
+
+The demo-payment route is available only while `ENABLE_EVAL_HOOKS=true`; it changes the payment
+status but leaves the order `PLACED` so the restaurant still has to accept it.
 
 ---
 
@@ -85,11 +104,11 @@ Open Swagger docs at: `http://localhost:8000/docs`
 ## Running Tests & Simulator
 
 ```bash
-# Automated test suite (33 tests)
-pytest -v
+# Automated test suite
+pytest -q
 
 # Load simulator (requires running API + Redis + RQ worker)
-PAYMENT_WEBHOOK_SECRET=your-secret python -m scripts.simulate --base-url http://localhost:8000
+python -m scripts.simulate --base-url http://127.0.0.1:8000
 ```
 
 ---
@@ -101,13 +120,14 @@ PAYMENT_WEBHOOK_SECRET=your-secret python -m scripts.simulate --base-url http://
 - `GET /api/orders/:id`
 - `POST /api/orders/:id/status`
 - `GET /api/orders/:id/track` (SSE)
-- `POST /api/riders/:id/location`
-- `GET /api/riders/nearby`
 - `GET /api/riders/:id/offers`
 - `POST /api/riders/:id/offers/:offerId/accept`
+- `POST /api/riders/:id/location`
+- `GET /api/riders/nearby`
 - `POST /api/payments/webhook` (header `X-Signature: t=<unix>,v1=<hex HMAC-SHA256>`)
 - `POST /api/support/ask`
 - `POST /api/eval/actors` (enabled when `ENABLE_EVAL_HOOKS=true`)
+- `POST /api/eval/orders/:id/demo-payment` (local demo only; enabled with eval hooks)
 - `GET /health`, `GET /docs`
 
 ---
@@ -119,9 +139,10 @@ See [`.env.example`](./.env.example). Never commit `.env` or real secrets.
 
 ## Known Limitations & Deployment Notes
 - **ETA** is a straight-line distance estimate at an assumed `25 km/h` city speed, not live traffic routing.
-- **Local Ollama** cannot run on free cloud hosting tiers. When Ollama is unreachable, `POST /api/support/ask` returns `503 LLM_UNAVAILABLE` instead of fabricating answers; all other endpoints keep working.
+- **Local Ollama** cannot run on free cloud hosting tiers. Grounded “where is my order?” and “why is it late?” questions use verified database tool results directly; other support questions return `503 LLM_UNAVAILABLE` if Ollama is unreachable.
 - **Free-tier hosting:** Render free Postgres expires after 30 days (too short for long evaluations). **Neon** free Postgres (with PostGIS) does not expire.
 - **Unit tests** currently run on SQLite for fast local execution; PostgreSQL `FOR UPDATE` row locks and PostGIS GiST SQL are active automatically whenever `DATABASE_URL` points to PostgreSQL.
+- **Rate limits** use Redis fixed windows (default 60 seconds): register 10, login 20, order creation 30, order status 300, rider location 120, offer acceptance 300, support 20, and payment webhook 600 requests per minute. Authenticated requests are bucketed by verified user and client IP; unauthenticated requests are bucketed by IP. Excess requests return `429 RATE_LIMIT_EXCEEDED`. If Redis is unavailable, rate-limited requests return `503 RATE_LIMITER_UNAVAILABLE` rather than bypassing the protection.
 
 ---
 

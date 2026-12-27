@@ -1,10 +1,19 @@
 from datetime import UTC, datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import patch
+
+import pytest
+from redis.exceptions import RedisError
+from sqlalchemy import select
 
 from app.models.offer import DispatchOffer
 from app.models.order import Order
 from app.models.rider import Rider
-from app.services.dispatch import dispatch_order, expire_offer
+from app.models.user import User
+from app.services.dispatch import accept_offer, dispatch_order, expire_offer
+from app.utils.errors import AppError
+from conftest import TestingSessionLocal, test_engine
 
 
 def _register(client, email: str, role: str) -> dict:
@@ -72,7 +81,46 @@ def test_ready_status_enqueues_dispatch_not_inline(client, db_session):
             headers=_auth(rest["access_token"]),
         )
         assert res.status_code == 200
-        mock_enqueue.assert_called_once_with(order_id)
+        retry = client.post(
+            f"/api/orders/{order_id}/status",
+            json={"status": "READY"},
+            headers=_auth(rest["access_token"]),
+        )
+        assert retry.status_code == 200
+        assert retry.json()["status"] == "READY"
+        assert mock_enqueue.call_count == 2
+        mock_enqueue.assert_called_with(order_id)
+
+
+def test_dispatch_queue_failure_is_reported_and_ready_can_be_retried(client, db_session):
+    customer = _register(client, "queue-customer@example.com", "customer")
+    rest = _register(client, "queue-restaurant@example.com", "restaurant")
+    order_id = _place_paid_ready_order(client, db_session, customer, rest, "queue-failure")
+    order = db_session.get(Order, order_id)
+    order.status = "ACCEPTED"
+    db_session.commit()
+
+    with patch(
+        "app.routes.orders.enqueue_dispatch",
+        side_effect=RedisError("queue unavailable"),
+    ):
+        failed = client.post(
+            f"/api/orders/{order_id}/status",
+            json={"status": "READY"},
+            headers=_auth(rest["access_token"]),
+        )
+    assert failed.status_code == 503
+    assert failed.json()["error"]["code"] == "DISPATCH_QUEUE_UNAVAILABLE"
+    assert db_session.get(Order, order_id).status == "READY"
+
+    with patch("app.routes.orders.enqueue_dispatch") as enqueue:
+        retry = client.post(
+            f"/api/orders/{order_id}/status",
+            json={"status": "READY"},
+            headers=_auth(rest["access_token"]),
+        )
+    assert retry.status_code == 200
+    enqueue.assert_called_once_with(order_id)
 
 
 def test_dispatch_offers_nearest_and_duplicate_jobs_are_idempotent(client, db_session):
@@ -103,6 +151,64 @@ def test_dispatch_offers_nearest_and_duplicate_jobs_are_idempotent(client, db_se
     # Another rider cannot peek at near's offers
     denied = client.get(f"/api/riders/{near['user']['id']}/offers", headers=_auth(far["access_token"]))
     assert denied.status_code == 403
+
+
+def test_dispatch_reserves_each_riders_capacity_for_pending_offers(client, db_session):
+    customer = _register(client, "capacity-customer@example.com", "customer")
+    rest = _register(client, "capacity-restaurant@example.com", "restaurant")
+    nearest = _register(client, "capacity-nearest@example.com", "rider")
+    next_nearest = _register(client, "capacity-next@example.com", "rider")
+
+    _ping_rider(client, nearest, 12.9716, 77.5946)
+    _ping_rider(client, next_nearest, 12.9726, 77.5946)
+    order_ids = [
+        _place_paid_ready_order(client, db_session, customer, rest, f"capacity-reserve-{i}")
+        for i in range(3)
+    ]
+
+    offers = [dispatch_order(db_session, order_id) for order_id in order_ids]
+
+    assert [offer.rider_id for offer in offers] == [
+        nearest["user"]["id"],
+        nearest["user"]["id"],
+        next_nearest["user"]["id"],
+    ]
+
+
+def test_surge_prefers_two_order_batch_on_a_compatible_route(client, db_session):
+    customer = _register(client, "batch-customer@example.com", "customer")
+    rest = _register(client, "batch-restaurant@example.com", "restaurant")
+    batch_rider = _register(client, "batch-rider@example.com", "rider")
+    closer_rider = _register(client, "closer-rider@example.com", "rider")
+    db_session.get(Rider, closer_rider["user"]["id"]).capacity = 1
+    db_session.commit()
+
+    _ping_rider(client, batch_rider, 12.9717, 77.5946)
+    _ping_rider(client, closer_rider, 12.9730, 77.5946)
+    order_ids = [
+        _place_paid_ready_order(
+            client,
+            db_session,
+            customer,
+            rest,
+            f"batch-route-{index}",
+        )
+        for index in range(4)
+    ]
+    for order_id in order_ids:
+        order = db_session.get(Order, order_id)
+        order.dropoff_lat = 12.9816
+        order.dropoff_lng = 77.5946
+    db_session.commit()
+
+    first_offer = dispatch_order(db_session, order_ids[0])
+    assert first_offer.rider_id == batch_rider["user"]["id"]
+
+    # Make a free rider closer; surge-aware dispatch should keep the compatible pair together.
+    _ping_rider(client, batch_rider, 12.9736, 77.5946)
+    _ping_rider(client, closer_rider, 12.97161, 77.5946)
+    second_offer = dispatch_order(db_session, order_ids[1])
+    assert second_offer.rider_id == batch_rider["user"]["id"]
 
 
 def test_accept_offer_assigns_rider(client, db_session):
@@ -149,6 +255,10 @@ def test_late_accept_rejected_and_expired_reassigned_to_next_rider(client, db_se
     )
     assert late.status_code == 409
     assert late.json()["error"]["code"] == "OFFER_EXPIRED"
+    assert offer1.status == "PENDING"
+    assert expire_offer(db_session, offer1.id) == order_id
+    db_session.refresh(offer1)
+    assert offer1.status == "EXPIRED"
 
     # Re-dispatch skips r1 and offers to r2
     offer2 = dispatch_order(db_session, order_id)
@@ -203,6 +313,65 @@ def test_cannot_double_assign_same_order_to_two_riders(client, db_session):
 
     order = db_session.get(Order, order_id)
     assert order.rider_id == r1["user"]["id"]
+
+
+@pytest.mark.skipif(
+    test_engine.dialect.name != "postgresql",
+    reason="Row-lock concurrency requires PostgreSQL",
+)
+def test_concurrent_offer_acceptance_assigns_order_once(client, db_session):
+    customer = _register(client, "race-customer@example.com", "customer")
+    rest = _register(client, "race-restaurant@example.com", "restaurant")
+    riders = [
+        _register(client, "race-rider1@example.com", "rider"),
+        _register(client, "race-rider2@example.com", "rider"),
+    ]
+    order_id = _place_paid_ready_order(client, db_session, customer, rest, "race-concurrent")
+    expires_at = datetime.now(UTC) + timedelta(seconds=30)
+    offers = [
+        DispatchOffer(
+            order_id=order_id,
+            rider_id=rider["user"]["id"],
+            status="PENDING",
+            expires_at=expires_at,
+        )
+        for rider in riders
+    ]
+    db_session.add_all(offers)
+    db_session.commit()
+    barrier = Barrier(2)
+
+    def accept(rider_id: str, offer_id: str) -> str:
+        with TestingSessionLocal() as session:
+            rider = session.get(User, rider_id)
+            barrier.wait(timeout=10)
+            try:
+                accept_offer(session, rider_id, offer_id, rider)
+                return "accepted"
+            except AppError:
+                return "rejected"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                accept,
+                (riders[0]["user"]["id"], riders[1]["user"]["id"]),
+                (offers[0].id, offers[1].id),
+            )
+        )
+
+    db_session.expire_all()
+    order = db_session.get(Order, order_id)
+    accepted_offers = db_session.scalars(
+        select(DispatchOffer).where(
+            DispatchOffer.order_id == order_id,
+            DispatchOffer.status == "ACCEPTED",
+        )
+    ).all()
+    assert results.count("accepted") == 1
+    assert results.count("rejected") == 1
+    assert order.rider_id in {rider["user"]["id"] for rider in riders}
+    assert len(accepted_offers) == 1
 
 
 def test_rider_capacity_enforced_on_accept(client, db_session):

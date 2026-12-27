@@ -2,6 +2,7 @@ import logging
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 from fastapi.responses import StreamingResponse
+from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -80,6 +81,11 @@ def update_order_status_endpoint(
     if order.status == "READY":
         try:
             enqueue_dispatch(order.id)
-        except Exception:
+        except RedisError as exc:
             logger.exception("Failed to enqueue dispatch job for order %s", order.id)
+            raise AppError(
+                503,
+                "DISPATCH_QUEUE_UNAVAILABLE",
+                "Dispatch queue unavailable; retry the READY status request",
+            ) from exc
     return OrderResponse.model_validate(order)

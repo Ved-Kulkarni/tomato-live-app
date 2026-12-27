@@ -37,10 +37,11 @@ flowchart LR
 
 ## Dispatch & Concurrency Safety
 
-1. Restaurant marks order `READY` → API commits status and **enqueues** `dispatch_order_job(order_id)` to Redis/RQ (never runs dispatch inside the HTTP request).
-2. Worker queries PostGIS (`ST_DWithin` + `ST_Distance`) for the nearest **online** rider (`last_seen_at >= now - 60s`) with `active_orders < capacity`, excluding riders already offered this order.
-3. Worker creates a `DispatchOffer` with `expires_at = now + 30s` and schedules `expire_offer_job` 30 seconds later.
-4. When a rider calls `POST /api/riders/:id/offers/:offerId/accept`, we execute inside one transaction with **fixed-order row locks** (`Order → Offer → Rider`, `SELECT ... FOR UPDATE`):
+1. Payment webhook verifies the signed raw body and marks the payment succeeded. The order remains `PLACED` until the restaurant accepts it; only then can the restaurant mark it `READY`.
+2. Restaurant marks order `READY` → API commits status and **enqueues** `dispatch_order_job(order_id)` to Redis/RQ (never runs dispatch inside the HTTP request).
+3. Worker queries PostGIS (`ST_DWithin` + `ST_Distance`) for the nearest **online** rider (`last_seen_at >= now - 60s`) with room for active orders and pending offers, excluding riders already offered this order. A rider row lock reserves capacity while the offer is created.
+4. Worker creates a `DispatchOffer` with `expires_at = now + 30s` and schedules `expire_offer_job` 30 seconds later. If capacity is temporarily unavailable, it retries dispatch on a bounded schedule.
+5. When a rider calls `POST /api/riders/:id/offers/:offerId/accept`, we execute inside one transaction with **fixed-order row locks** (`Order → Offer → Rider`, `SELECT ... FOR UPDATE`):
    - Rejects if offer is not `PENDING` or `expires_at <= now` (`409 OFFER_EXPIRED`).
    - Rejects if order already has a rider (`409 ORDER_ALREADY_ASSIGNED`).
    - Rejects if `active_orders >= rider.capacity` (`409 RIDER_AT_CAPACITY`).

@@ -44,36 +44,7 @@ def test_support_ask_uses_tools_and_classifies_delay(client, db_session, monkeyp
     order.ready_at = datetime.now(UTC) - timedelta(minutes=12)
     db_session.commit()
 
-    # Fake two-round Ollama response: round 1 asks for tool, round 2 answers from tool data
-    fake_responses = [
-        {
-            "message": {
-                "role": "assistant",
-                "tool_calls": [
-                    {
-                        "function": {
-                            "name": "get_order_delay_information",
-                            "arguments": {"order_id": order_id},
-                        }
-                    },
-                    {
-                        "function": {
-                            "name": "get_rider_location",
-                            "arguments": {"order_id": order_id},
-                        }
-                    },
-                ],
-            }
-        },
-        {
-            "message": {
-                "role": "assistant",
-                "content": "Your order is READY and waiting for a rider to be assigned.",
-            }
-        },
-    ]
-
-    with patch("app.services.ai_support._call_ollama", side_effect=fake_responses):
+    with patch("app.services.ai_support._call_ollama") as call_llm:
         res = client.post(
             "/api/support/ask",
             json={"order_id": order_id, "question": "Why is my order late?"},
@@ -85,7 +56,61 @@ def test_support_ask_uses_tools_and_classifies_delay(client, db_session, monkeyp
     assert body["delay_reason"] == "NO_RIDER_AVAILABLE"
     assert "get_order_delay_information" in body["tools_used"]
     assert "get_rider_location" in body["tools_used"]
-    assert "READY" in body["answer"]
+    assert "no rider is currently available" in body["answer"]
+    assert "Current order status: READY." in body["answer"]
+    assert body["model"] == "database-tools"
+    call_llm.assert_not_called()
+
+
+def test_where_answer_uses_database_status_not_model_claim(client, db_session, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "groq_api_key", "")
+    customer = _register(client, "grounded-customer@example.com", "customer")
+    restaurant = _register(client, "grounded-restaurant@example.com", "restaurant")
+    order_id = _create_order(client, customer, restaurant, "grounded-where")
+    order = db_session.get(Order, order_id)
+    order.status = "READY"
+    order.payment_status = "SUCCEEDED"
+    db_session.commit()
+
+    with patch(
+        "app.services.ai_support._call_ollama",
+        return_value={"message": {"content": "Your order is DELIVERED."}},
+    ) as call_llm:
+        response = client.post(
+            "/api/support/ask",
+            json={"order_id": order_id, "question": "Where is my order?"},
+            headers=_auth(customer["access_token"]),
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert "Your order is READY." in body["answer"]
+    assert "DELIVERED" not in body["answer"]
+    assert "get_order_details" in body["tools_used"]
+    assert "get_rider_location" in body["tools_used"]
+    call_llm.assert_not_called()
+
+
+def test_where_answer_reports_missing_rider_location(client, db_session):
+    customer = _register(client, "location-customer@example.com", "customer")
+    restaurant = _register(client, "location-restaurant@example.com", "restaurant")
+    rider = _register(client, "location-rider@example.com", "rider")
+    order_id = _create_order(client, customer, restaurant, "missing-rider-location")
+    order = db_session.get(Order, order_id)
+    order.status = "PICKED_UP"
+    order.rider_id = rider["user"]["id"]
+    db_session.commit()
+
+    response = client.post(
+        "/api/support/ask",
+        json={"order_id": order_id, "question": "Where is my order?"},
+        headers=_auth(customer["access_token"]),
+    )
+
+    assert response.status_code == 200
+    assert "Rider location has not been reported yet" in response.json()["answer"]
 
 
 def test_support_ask_rejects_unknown_and_unauthorized_orders(client):
@@ -122,7 +147,7 @@ def test_support_ask_returns_503_when_ollama_unavailable(client, monkeypatch):
     with patch("app.services.ai_support.httpx.post", side_effect=httpx.ConnectError("refused")):
         res = client.post(
             "/api/support/ask",
-            json={"order_id": order_id, "question": "Where is my order?"},
+            json={"order_id": order_id, "question": "Can I change my order?"},
             headers=_auth(cust["access_token"]),
         )
     assert res.status_code == 503
@@ -164,7 +189,7 @@ def test_support_ask_uses_groq_when_api_key_set(client, monkeypatch):
     with patch("app.services.ai_support._call_groq", side_effect=fake_groq):
         res = client.post(
             "/api/support/ask",
-            json={"order_id": order_id, "question": "Where is my order?"},
+            json={"order_id": order_id, "question": "Can I change my order?"},
             headers=_auth(cust["access_token"]),
         )
     assert res.status_code == 200

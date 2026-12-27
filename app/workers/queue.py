@@ -23,6 +23,18 @@ def enqueue_dispatch(order_id: str) -> None:
     queue.enqueue(dispatch_order_job, order_id)
 
 
+def enqueue_dispatch_retry(order_id: str, retry_attempt: int, delay_seconds: int) -> None:
+    from app.workers.dispatch_worker import dispatch_order_job
+
+    queue = get_dispatch_queue()
+    queue.enqueue_in(
+        timedelta(seconds=delay_seconds),
+        dispatch_order_job,
+        order_id,
+        retry_attempt,
+    )
+
+
 def enqueue_expire_offer(offer_id: str, delay_seconds: int) -> None:
     from app.workers.dispatch_worker import expire_offer_job
 

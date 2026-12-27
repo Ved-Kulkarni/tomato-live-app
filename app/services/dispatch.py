@@ -8,11 +8,18 @@ from app.models.offer import DispatchOffer
 from app.models.order import Order
 from app.models.rider import Rider
 from app.models.user import User
-from app.services.riders import ACTIVE_ORDER_STATUSES, find_nearby_riders
+from app.services.riders import (
+    ACTIVE_ORDER_STATUSES,
+    find_nearby_riders,
+    get_active_order_count,
+    is_rider_online,
+)
+from app.utils.geo import haversine_meters
 from app.utils.errors import AppError
 
 OFFER_TIMEOUT_SECONDS = 30
 DISPATCH_RADIUS_METERS = 5000.0
+ROUTE_BATCH_RADIUS_METERS = 1000.0
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -23,6 +30,53 @@ def _as_utc(dt: datetime) -> datetime:
 
 def _is_postgresql(db: Session) -> bool:
     return db.bind is not None and db.bind.dialect.name == "postgresql"
+
+
+def _route_batch_rider_ids(db: Session, order: Order, now: datetime) -> set[str]:
+    if (
+        order.dropoff_lat is None
+        or order.dropoff_lng is None
+    ):
+        return set()
+
+    route_orders = db.scalars(
+        select(Order).where(
+            Order.id != order.id,
+            Order.restaurant_id == order.restaurant_id,
+            Order.status == "READY",
+            Order.dropoff_lat.is_not(None),
+            Order.dropoff_lng.is_not(None),
+        )
+    ).all()
+    compatible_order_ids: list[str] = []
+    rider_ids: set[str] = set()
+    for route_order in route_orders:
+        if route_order.dropoff_lat is None or route_order.dropoff_lng is None:
+            continue
+        if (
+            haversine_meters(
+                order.dropoff_lat,
+                order.dropoff_lng,
+                route_order.dropoff_lat,
+                route_order.dropoff_lng,
+            )
+            <= ROUTE_BATCH_RADIUS_METERS
+        ):
+            compatible_order_ids.append(route_order.id)
+            if route_order.rider_id is not None:
+                rider_ids.add(route_order.rider_id)
+
+    if compatible_order_ids:
+        rider_ids.update(
+            db.scalars(
+                select(DispatchOffer.rider_id).where(
+                    DispatchOffer.order_id.in_(compatible_order_ids),
+                    DispatchOffer.status == "PENDING",
+                    DispatchOffer.expires_at > now,
+                )
+            ).all()
+        )
+    return rider_ids
 
 
 def get_pending_offers_for_rider(
@@ -85,29 +139,79 @@ def dispatch_order(
         order.restaurant_lat,
         order.restaurant_lng,
         radius_meters=radius_meters,
-        limit=1,
+        limit=500,
         exclude_rider_ids=already_offered,
     )
-    if not nearby:
-        return None
-
-    chosen_rider, _distance_m, _active = nearby[0]
-    offer = DispatchOffer(
-        order_id=order.id,
-        rider_id=chosen_rider.user_id,
-        status="PENDING",
-        created_at=now,
-        expires_at=now + timedelta(seconds=OFFER_TIMEOUT_SECONDS),
+    ready_demand = int(
+        db.scalar(select(func.count(Order.id)).where(Order.status == "READY")) or 0
     )
-    db.add(offer)
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        return None
+    nearby_capacity = sum(candidate.capacity for candidate, _, _ in nearby)
+    if ready_demand > nearby_capacity:
+        batch_rider_ids = _route_batch_rider_ids(db, order, now)
+        preferred_rider_id: str | None = None
+        for candidate, _, _ in nearby:
+            if candidate.user_id not in batch_rider_ids:
+                continue
+            active_orders = get_active_order_count(db, candidate.user_id)
+            pending_offers = int(
+                db.scalar(
+                    select(func.count(DispatchOffer.id)).where(
+                        DispatchOffer.rider_id == candidate.user_id,
+                        DispatchOffer.status == "PENDING",
+                        DispatchOffer.expires_at > now,
+                    )
+                )
+                or 0
+            )
+            if active_orders + pending_offers == 1:
+                preferred_rider_id = candidate.user_id
+                break
+        if preferred_rider_id is not None:
+            nearby = sorted(
+                nearby,
+                key=lambda item: (item[0].user_id != preferred_rider_id, item[1]),
+            )
 
-    db.refresh(offer)
-    return offer
+    for candidate, _, _ in nearby:
+        rider_stmt = select(Rider).where(Rider.user_id == candidate.user_id)
+        if _is_postgresql(db):
+            rider_stmt = rider_stmt.with_for_update()
+        rider = db.scalar(rider_stmt)
+        if rider is None or not is_rider_online(rider, now=now):
+            continue
+
+        active_orders = get_active_order_count(db, rider.user_id)
+        pending_offers = int(
+            db.scalar(
+                select(func.count(DispatchOffer.id)).where(
+                    DispatchOffer.rider_id == rider.user_id,
+                    DispatchOffer.status == "PENDING",
+                    DispatchOffer.expires_at > now,
+                )
+            )
+            or 0
+        )
+        if active_orders + pending_offers >= rider.capacity:
+            continue
+
+        offer = DispatchOffer(
+            order_id=order.id,
+            rider_id=rider.user_id,
+            status="PENDING",
+            created_at=now,
+            expires_at=now + timedelta(seconds=OFFER_TIMEOUT_SECONDS),
+        )
+        db.add(offer)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            return None
+
+        db.refresh(offer)
+        return offer
+
+    return None
 
 
 def expire_offer(db: Session, offer_id: str) -> str | None:
@@ -160,14 +264,14 @@ def accept_offer(
     if order is None or offer is None or rider is None:
         raise AppError(404, "OFFER_NOT_FOUND", "Offer or order not found")
 
+    if offer.status == "EXPIRED":
+        raise AppError(409, "OFFER_EXPIRED", "Offer has expired")
     if offer.status != "PENDING":
         raise AppError(409, "OFFER_NOT_PENDING", f"Offer is already {offer.status}")
 
     now = datetime.now(UTC)
     if _as_utc(offer.expires_at) <= now:
-        offer.status = "EXPIRED"
-        offer.responded_at = now
-        db.commit()
+        # Leave expiration to the scheduled worker, which also dispatches the next rider.
         raise AppError(409, "OFFER_EXPIRED", "Offer has expired")
 
     if order.status != "READY" or order.rider_id is not None:

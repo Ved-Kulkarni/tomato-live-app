@@ -2,7 +2,7 @@ from fastapi import Depends
 
 from app.main import app
 from app.models.user import User
-from app.services.auth import require_role
+from app.services.auth import register_user, require_role
 
 
 def register_user_helper(client, email: str, password: str, role: str):
@@ -72,7 +72,13 @@ def test_validation_error_uses_consistent_format(client):
     assert "message" in body["error"]
 
 
-def test_require_role_blocks_wrong_role(client):
+def test_public_registration_cannot_create_admin(client):
+    res = register_user_helper(client, "public-admin@example.com", "secret123", "admin")
+    assert res.status_code == 422
+    assert res.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_require_role_blocks_wrong_role(client, db_session):
     route_path = "/api/_test/admin-only"
 
     @app.get(route_path)
@@ -81,7 +87,9 @@ def test_require_role_blocks_wrong_role(client):
 
     try:
         customer = register_user_helper(client, "c@example.com", "secret123", "customer").json()
-        admin = register_user_helper(client, "a@example.com", "secret123", "admin").json()
+        _, admin_token = register_user(
+            db_session, "a@example.com", "secret123", "admin"
+        )
 
         denied = client.get(
             route_path, headers={"Authorization": f"Bearer {customer['access_token']}"}
@@ -90,7 +98,7 @@ def test_require_role_blocks_wrong_role(client):
         assert denied.json()["error"]["code"] == "FORBIDDEN"
 
         allowed = client.get(
-            route_path, headers={"Authorization": f"Bearer {admin['access_token']}"}
+            route_path, headers={"Authorization": f"Bearer {admin_token}"}
         )
         assert allowed.status_code == 200
         assert allowed.json() == {"ok": True}
