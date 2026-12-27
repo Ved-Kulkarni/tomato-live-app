@@ -79,6 +79,7 @@ def create_eval_actors(
 
     for i in range(payload.riders):
         user = make_user("rider")
+        db.flush()
         lat = payload.near.lat + (i * 0.0001) if payload.near else None
         lng = payload.near.lng + (i * 0.0001) if payload.near else None
         db.add(
