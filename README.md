@@ -125,12 +125,13 @@ Vercel serves the FastAPI app and basic frontend. The project config also starts
 - `ENABLE_EVAL_HOOKS=true` only for a controlled demo that needs setup/demo-payment buttons and evaluation actors; disable it for production.
 - `GROQ_API_KEY`: optional, for general AI questions. Order-status and delay questions use database-backed answers.
 
-After setting production environment variables, initialize the database once from a trusted machine with Vercel's production variables in the ignored `.env` file:
+Initialize the database once from a trusted machine. The Vercel CLI redacts sensitive Marketplace values in `env pull` and cannot provide them through `env run`, so a pulled file may contain `[SENSITIVE]` placeholders instead of usable database credentials. Set `DATABASE_URL` in the ignored local `.env` file to Neon's **unpooled** connection string from the Neon Console, then run:
 
 ```bash
-vercel env pull .env --environment production
 python -m scripts.init_db
 ```
+
+If `.env` already contains local database settings, save and restore them after initialization. Never print or commit the Neon connection string. Vercel's Neon integration provides the application's production `DATABASE_URL` automatically.
 
 The dispatch worker receives the same deployment environment variables as the API. Vercel Daemons are suitable for a temporary demo, not continuous free hosting: the Hobby quota is 420 GB-hours of provisioned memory per month, so one always-on 1-GiB worker reaches it in about 17.5 days. When the quota is reached Vercel stops the daemon. A reliable 24/7 worker needs a suitable paid plan or a separate always-on worker host. Do not deploy without reachable PostgreSQL, Redis, and a running worker if you expect dispatch and live tracking to work.
 
