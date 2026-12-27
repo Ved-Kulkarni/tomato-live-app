@@ -115,17 +115,24 @@ python -m scripts.simulate --base-url http://127.0.0.1:8000
 
 ## Vercel Hosting
 
-Vercel can serve the FastAPI app and the basic frontend from this repository. Before enabling order dispatch, configure remote services:
+Vercel serves the FastAPI app and basic frontend. The project config also starts one 1-GiB dispatch worker in Mumbai (`bom1`) from `Dockerfile.worker`. Before enabling order dispatch, connect remote services through the Vercel Marketplace:
 
-- `DATABASE_URL`: hosted PostgreSQL with PostGIS, in SQLAlchemy format such as `postgresql+psycopg://...`
-- `REDIS_URL`: hosted Redis URL (`rediss://` is supported)
-- `JWT_SECRET`: a private random value
-- `PAYMENT_WEBHOOK_SECRET`: the webhook signing key
-- `RATE_LIMIT_ENABLED=true`
-- `ENABLE_EVAL_HOOKS=false` for production; turn it on only for a controlled demo that needs the setup/demo-payment buttons
-- `GROQ_API_KEY`: optional, for general AI questions; order status and delay questions use database-backed answers
+- **Neon Postgres with PostGIS**: its Vercel integration supplies `DATABASE_URL`. The schema setup enables the PostGIS extension.
+- **Upstash Redis**: its Vercel integration supplies `REDIS_URL`. Use the Redis TCP URL (`rediss://`), not the REST API URL; the API and RQ worker both use `redis-py`.
+- `JWT_SECRET`: a strong, private random value.
+- `PAYMENT_WEBHOOK_SECRET`: use `whsec_aiopen_r2_test` only for the required evaluation/demo webhook; use a private random secret for a real deployment.
+- `RATE_LIMIT_ENABLED=true`.
+- `ENABLE_EVAL_HOOKS=true` only for a controlled demo that needs setup/demo-payment buttons and evaluation actors; disable it for production.
+- `GROQ_API_KEY`: optional, for general AI questions. Order-status and delay questions use database-backed answers.
 
-The API enqueues dispatch work in RQ. Vercel Functions do not run the existing RQ worker as a persistent process, so the worker must run separately (for example as a Vercel Daemon, subject to plan quotas, or on a worker host). Configure that worker with the same `DATABASE_URL` and `REDIS_URL` as the API. Do not deploy the API without a reachable database, Redis, and worker if you expect order dispatch and live tracking to work.
+After setting production environment variables, initialize the database once from a trusted machine with Vercel's production variables in the ignored `.env` file:
+
+```bash
+vercel env pull .env --environment production
+python -m scripts.init_db
+```
+
+The dispatch worker receives the same deployment environment variables as the API. Vercel Daemons are suitable for a temporary demo, not continuous free hosting: the Hobby quota is 420 GB-hours of provisioned memory per month, so one always-on 1-GiB worker reaches it in about 17.5 days. When the quota is reached Vercel stops the daemon. A reliable 24/7 worker needs a suitable paid plan or a separate always-on worker host. Do not deploy without reachable PostgreSQL, Redis, and a running worker if you expect dispatch and live tracking to work.
 
 Import the repository into Vercel with the repository root as the project root, add the environment variables in the Vercel dashboard, then deploy. The function timeout and Mumbai region are configured in [`vercel.json`](./vercel.json).
 

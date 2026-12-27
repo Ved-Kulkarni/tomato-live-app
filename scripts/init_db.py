@@ -22,10 +22,14 @@ DEMO_USERS = [
 
 
 def init_schema() -> None:
-    Base.metadata.create_all(bind=engine)
     if engine.dialect.name == "postgresql":
         with engine.begin() as conn:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
+
+    Base.metadata.create_all(bind=engine)
+
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as conn:
             conn.execute(
                 text(
                     """
