@@ -17,5 +17,9 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:1.5b"
 
+    # Optional free-tier cloud LLM (Groq) used when GROQ_API_KEY is set
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-20b"
+
 
 settings = Settings()

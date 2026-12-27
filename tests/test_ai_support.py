@@ -29,7 +29,10 @@ def _create_order(client, customer: dict, rest: dict, key: str) -> str:
     return res.json()["id"]
 
 
-def test_support_ask_uses_tools_and_classifies_delay(client, db_session):
+def test_support_ask_uses_tools_and_classifies_delay(client, db_session, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "groq_api_key", "")
     cust = _register(client, "sc@example.com", "customer")
     rest = _register(client, "sr@example.com", "restaurant")
     order_id = _create_order(client, cust, rest, "sup-1")
@@ -108,7 +111,10 @@ def test_support_ask_rejects_unknown_and_unauthorized_orders(client):
     assert denied.json()["error"]["code"] == "FORBIDDEN"
 
 
-def test_support_ask_returns_503_when_ollama_unavailable(client):
+def test_support_ask_returns_503_when_ollama_unavailable(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "groq_api_key", "")
     cust = _register(client, "sc3@example.com", "customer")
     rest = _register(client, "sr3@example.com", "restaurant")
     order_id = _create_order(client, cust, rest, "sup-3")
@@ -121,3 +127,48 @@ def test_support_ask_returns_503_when_ollama_unavailable(client):
         )
     assert res.status_code == 503
     assert res.json()["error"]["code"] == "LLM_UNAVAILABLE"
+
+
+def test_support_ask_uses_groq_when_api_key_set(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "groq_api_key", "test-groq-key-not-real")
+    cust = _register(client, "sg@example.com", "customer")
+    rest = _register(client, "sgr@example.com", "restaurant")
+    order_id = _create_order(client, cust, rest, "sup-groq")
+
+    fake_groq = [
+        {
+            "message": {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "get_order_details",
+                            "arguments": f'{{"order_id": "{order_id}"}}',
+                        },
+                    }
+                ],
+            }
+        },
+        {
+            "message": {
+                "role": "assistant",
+                "content": "Your order is currently PLACED and waiting for payment.",
+            }
+        },
+    ]
+
+    with patch("app.services.ai_support._call_groq", side_effect=fake_groq):
+        res = client.post(
+            "/api/support/ask",
+            json={"order_id": order_id, "question": "Where is my order?"},
+            headers=_auth(cust["access_token"]),
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["order_id"] == order_id
+    assert "get_order_details" in body["tools_used"]
+    assert body["model"] == settings.groq_model

@@ -187,6 +187,42 @@ def _call_ollama(messages: list[dict]) -> dict:
     return response.json()
 
 
+def _call_groq(messages: list[dict]) -> dict:
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {settings.groq_api_key}",
+        "Content-Type": "application/json",
+    }
+    body = {
+        "model": settings.groq_model,
+        "messages": messages,
+        "tools": TOOL_DEFINITIONS,
+        "tool_choice": "auto",
+    }
+    try:
+        response = httpx.post(url, json=body, headers=headers, timeout=30.0)
+    except httpx.HTTPError:
+        raise AppError(503, "LLM_UNAVAILABLE", "Groq API service is unreachable")
+
+    if response.status_code != 200:
+        raise AppError(
+            503,
+            "LLM_UNAVAILABLE",
+            f"Groq API returned HTTP {response.status_code} for model '{settings.groq_model}'",
+        )
+
+    data = response.json()
+    choices = data.get("choices") or []
+    message = choices[0].get("message", {}) if choices else {}
+    return {"message": message}
+
+
+def _call_llm(messages: list[dict]) -> tuple[dict, str]:
+    if settings.groq_api_key:
+        return _call_groq(messages), settings.groq_model
+    return _call_ollama(messages), settings.ollama_model
+
+
 def ask_support(db: Session, order_id: str, question: str, user: User) -> dict:
     # Verify access upfront before calling the LLM (also rejects unknown/unauthorized orders fast).
     order: Order = get_order_for_user(db, order_id, user)
@@ -202,9 +238,10 @@ def ask_support(db: Session, order_id: str, question: str, user: User) -> dict:
 
     tools_used: list[str] = []
     answer = ""
+    model_used = settings.groq_model if settings.groq_api_key else settings.ollama_model
 
-    for _ in range(3):
-        result = _call_ollama(messages)
+    for _ in range(5):
+        result, model_used = _call_llm(messages)
         assistant_msg = result.get("message") or {}
         tool_calls = assistant_msg.get("tool_calls") or []
 
@@ -212,22 +249,34 @@ def ask_support(db: Session, order_id: str, question: str, user: User) -> dict:
             answer = (assistant_msg.get("content") or "").strip()
             break
 
-        messages.append(assistant_msg)
+        messages.append(
+            {
+                "role": "assistant",
+                "content": assistant_msg.get("content") or "",
+                "tool_calls": tool_calls,
+            }
+        )
         for call in tool_calls:
             func = call.get("function") or {}
             tool_name = str(func.get("name", ""))
             tool_args = func.get("arguments") or {}
             if isinstance(tool_args, str):
-                tool_args = {}
+                try:
+                    tool_args = json.loads(tool_args)
+                except json.JSONDecodeError:
+                    tool_args = {}
             tool_result = _execute_tool(db, user, tool_name, tool_args, order.id)
             tools_used.append(tool_name)
-            messages.append({"role": "tool", "content": json.dumps(tool_result)})
+            tool_msg: dict = {"role": "tool", "content": json.dumps(tool_result)}
+            if call.get("id"):
+                tool_msg["tool_call_id"] = call["id"]
+            messages.append(tool_msg)
 
     if not answer:
         raise AppError(
             503,
             "LLM_UNAVAILABLE",
-            "Local Ollama did not return a final grounded response",
+            "LLM did not return a final grounded response",
         )
 
     return {
@@ -235,5 +284,5 @@ def ask_support(db: Session, order_id: str, question: str, user: User) -> dict:
         "answer": answer,
         "delay_reason": delay_info["delay_reason"],
         "tools_used": tools_used,
-        "model": settings.ollama_model,
+        "model": model_used,
     }
