@@ -3,7 +3,6 @@
 Backend for food delivery dispatch, live rider tracking, signed payment webhooks, and grounded local AI support. Built as a simple, explainable **modular monolith** with zero paid external services.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagram, data model, and trade-offs.
-See [HACKATHON_VIVA.md](./HACKATHON_VIVA.md) for walkthrough Q&A.
 
 ---
 
